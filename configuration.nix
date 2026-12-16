@@ -109,6 +109,9 @@
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    # /etc/cloudflared/config.yml (ingress 等) が変わったらデプロイ時に再起動する。
+    # ユニット自体は変わらないため、これが無いと古い設定のまま動き続ける。
+    restartTriggers = [ config.environment.etc."cloudflared/config.yml".source ];
     serviceConfig = {
       ExecStart = "${pkgs.cloudflared}/bin/cloudflared --config /etc/cloudflared/config.yml --metrics 127.0.0.1:8082 tunnel --no-autoupdate --protocol http2 run";
       Restart = "always";
