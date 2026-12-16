@@ -13,5 +13,4 @@ in
   "secrets/github-deploy-key.age".publicKeys = allKeys;
   "secrets/playit-secret.age".publicKeys     = allKeys;
   "secrets/vault-env.age".publicKeys         = allKeys;
-  "secrets/hisaki-env.age".publicKeys        = allKeys;
 }

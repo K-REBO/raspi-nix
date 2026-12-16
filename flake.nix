@@ -23,29 +23,35 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.11";
+
+    # deploy-rs は意図的に nixpkgs を follows しない:
+    # 自前の nixpkgs を使うことで deploy-rs.cachix.org のバイナリキャッシュに当たる。
     deploy-rs.url = "github:serokell/deploy-rs";
+
+    # agenix の NixOS モジュールはシステム側の pkgs しか使わないため、
+    # 独自 nixpkgs (別ブランチ) の取得・ロックは不要。
     agenix.url = "github:ryantm/agenix";
-    obsidian-vault-cli.url = "path:/home/bido/obsidian-vault-cli";
+    agenix.inputs.nixpkgs.follows = "nixpkgs";
+
+    obsidian-vault-cli.url = "github:K-REBO/obsidian-vault-cli";
     obsidian-vault-cli.inputs.nixpkgs.follows = "nixpkgs";
-    discord-bridge.url = "path:/home/bido/projects/discord_bridge";
-    discord-bridge.inputs.nixpkgs.follows = "nixpkgs";
-    rust-overlay.url = "github:oxalica/rust-overlay";
-    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, deploy-rs, agenix, obsidian-vault-cli, discord-bridge, rust-overlay }: {
+  outputs = { self, nixpkgs, deploy-rs, agenix, obsidian-vault-cli }: {
+    # 注意: `system = "aarch64-linux"` (legacy な nixpkgs.system) で指定しているため
+    # nixpkgs.hostPlatform は未定義となり、nixpkgs.buildPlatform を設定しても無視される。
+    # 実際には「aarch64 ネイティブビルド」になり、キャッシュに無いものは
+    # ホストの binfmt (QEMU) で aarch64 としてビルドされる。
+    # (cache.nixos.org の aarch64 バイナリが使えるので、これが最も速い)
     nixosConfigurations.nixpi = nixpkgs.lib.nixosSystem {
       system = "aarch64-linux";
+      specialArgs = {
+        obsidianVaultPkg = obsidian-vault-cli.packages.aarch64-linux.default;
+      };
       modules = [
         "${nixpkgs}/nixos/modules/installer/sd-card/sd-image-aarch64.nix"
         ./configuration.nix
         agenix.nixosModules.default
-        {
-          nixpkgs.buildPlatform = "x86_64-linux";
-          _module.args.obsidianVaultPkg    = obsidian-vault-cli.packages.aarch64-linux.default;
-          _module.args.discordBridgeSrc   = discord-bridge;
-          _module.args.rustOverlay        = rust-overlay;
-        }
       ];
     };
 
@@ -57,7 +63,8 @@
         sshUser = "rpi";
         path = deploy-rs.lib.aarch64-linux.activate.nixos self.nixosConfigurations.nixpi;
 
-        # リモートビルドを無効化 (x86_64 ホストでビルドし、Pi の SD カードを消費しない)
+        # リモートビルドを無効化: x86_64 ホスト上で (キャッシュ + binfmt/QEMU で)
+        # aarch64 としてビルドし、Pi の SD カード / 512M tmpfs を消費しない
         remoteBuild = false;
 
         # ターゲットが cache.nixos.org からダウンロード
@@ -65,10 +72,19 @@
       };
     };
 
-    # SDイメージビルド用
-    packages.x86_64-linux.sdImage = self.nixosConfigurations.nixpi.config.system.build.sdImage;
+    packages.x86_64-linux = {
+      # SDイメージビルド用 (nix build .#sdImage)
+      sdImage = self.nixosConfigurations.nixpi.config.system.build.sdImage;
+      # 実機に触れずにシステムだけビルドする用 (nix build .#toplevel)
+      toplevel = self.nixosConfigurations.nixpi.config.system.build.toplevel;
+    };
 
-    # deploy-rs チェック
-    checks = builtins.mapAttrs (system: deployLib: deployLib.deployChecks self.deploy) deploy-rs.lib;
+    # lock で固定された deploy-rs CLI (nix run .#deploy -- .#nixpi)
+    # `nix run github:serokell/deploy-rs` と違い、毎回の最新 rev 解決が不要。
+    apps.x86_64-linux.deploy = deploy-rs.apps.x86_64-linux.default;
+
+    # deploy-rs チェック (デプロイ元ホストの x86_64-linux のみ)
+    # deploy-rs.lib は darwin 等も含むが、それらはこのホストでは実行できない。
+    checks.x86_64-linux = deploy-rs.lib.x86_64-linux.deployChecks self.deploy;
   };
 }

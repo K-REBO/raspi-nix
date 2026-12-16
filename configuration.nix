@@ -2,13 +2,13 @@
 
 {
   imports = [
+    ./modules/storage.nix
     ./modules/obsidian-livesync.nix
     ./modules/obsidian-livesync-backup.nix
     ./modules/obsidian-github-push.nix
     # ./modules/llama-server.nix
     # ./modules/web-interface.nix
     ./modules/daily-note-scheduler.nix
-    ./modules/hisaki.nix
   ];
 
   networking.hostName = "nixpi";
@@ -61,7 +61,6 @@
 
   # services.llama-server.enable = true;
   # services.web-interface.enable = true;
-  services.hisaki.enable = true;
 
   # Obsidian デイリーノートスケジューラー
   services.daily-note-scheduler.enable = true;
@@ -70,46 +69,6 @@
   services.obsidian-github-push = {
     enable = true;
     remoteUrl = "git@github.com:K-REBO/obsidian-vault.git";
-  };
-
-  # 外付けストレージ: systemd.mounts を使って静的ユニットを nix ストアに生成する
-  systemd.mounts = [
-    {
-      description = "External storage /mnt/disk";
-      what = "/dev/sda1";
-      where = "/mnt/disk";
-      type = "ext4";
-      options = "nofail,x-systemd.device-timeout=30,noatime";
-      wantedBy = [ "local-fs.target" ];
-    }
-    {
-      description = "External storage /mnt/2disk";
-      what = "/dev/sda2";
-      where = "/mnt/2disk";
-      type = "ext4";
-      options = "nofail,x-systemd.device-timeout=30,noatime";
-      wantedBy = [ "local-fs.target" ];
-    }
-  ];
-
-  # ジャーナルを HDD に永続保存 (14日間保持)
-  systemd.services.journal-persist = {
-    description = "Persist journal to HDD in real-time";
-    after    = [ "mnt-disk.mount" "systemd-journald.service" ];
-    requires = [ "mnt-disk.mount" ];
-    wantedBy = [ "multi-user.target" ];
-    serviceConfig = {
-      Type       = "simple";
-      User       = "root";
-      Restart    = "on-failure";
-      RestartSec = "5s";
-      ExecStart  = pkgs.writeShellScript "journal-persist" ''
-        mkdir -p /mnt/disk/journal
-        LOG="/mnt/disk/journal/boot-$(date +%Y%m%d-%H%M%S).log"
-        find /mnt/disk/journal -name "boot-*.log" -mtime +14 -delete 2>/dev/null || true
-        exec ${pkgs.systemd}/bin/journalctl -b -f --no-tail --output=short-iso >> "$LOG"
-      '';
-    };
   };
 
   # WiFi
@@ -123,24 +82,25 @@
   };
 
   # Cloudflare Tunnel (tc.bido.dev)
-  age.secrets.cloudflared-token = {
-    file = ./secrets/cloudflared-token.age;
+  age.secrets.cloudflared-creds = {
+    file = ./secrets/cloudflared-creds.age;
   };
 
   environment.etc."cloudflared/config.yml".text = ''
+    tunnel: 83fe9e1d-86ce-4ae1-b870-73acdaf5645b
+    credentials-file: ${config.age.secrets.cloudflared-creds.path}
+
     ingress:
       - hostname: obsidian.bido.dev
         service: http://localhost:5984
       - hostname: tc.bido.dev
         path: /reservation*
-        service: http_status:503
+        service: http://localhost:5173
       - hostname: tc.bido.dev
         path: /studio-assignment*
-        service: http_status:503
+        service: http://localhost:5174
       - hostname: tc.bido.dev
         service: http_status:404
-      - hostname: hisaki-api.bido.dev
-        service: http://localhost:3001
       - service: http_status:404
   '';
 
@@ -150,7 +110,7 @@
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
     serviceConfig = {
-      ExecStart = "${pkgs.bash}/bin/sh -c 'exec ${pkgs.cloudflared}/bin/cloudflared --config /etc/cloudflared/config.yml --metrics 127.0.0.1:8082 tunnel --no-autoupdate --protocol http2 run --token \"$(cat ${config.age.secrets.cloudflared-token.path})\"'";
+      ExecStart = "${pkgs.cloudflared}/bin/cloudflared --config /etc/cloudflared/config.yml --metrics 127.0.0.1:8082 tunnel --no-autoupdate --protocol http2 run";
       Restart = "always";
       RestartSec = "10s";
     };

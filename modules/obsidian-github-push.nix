@@ -4,6 +4,12 @@ let
   cfg = config.services.obsidian-github-push;
   git = "${pkgs.git}/bin/git";
   ssh = "${pkgs.openssh}/bin/ssh";
+
+  # push サービスと初回セットアップ用ヘルパーで共通のシェル断片
+  sshKeyPath = config.age.secrets.github-deploy-key.path;
+  gitSshEnv = ''
+    export GIT_SSH_COMMAND="${ssh} -i $SSH_KEY -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+  '';
 in
 {
   options.services.obsidian-github-push = {
@@ -11,8 +17,16 @@ in
 
     vaultDir = lib.mkOption {
       type = lib.types.path;
-      default = "/mnt/2disk/obsidian-backup";
+      # obsidian-vault-sync (modules/obsidian-livesync.nix) の出力先と揃える
+      default = config.services.obsidian-livesync.syncDir;
+      defaultText = lib.literalExpression "config.services.obsidian-livesync.syncDir";
       description = "obsidian-vault-sync の出力ディレクトリ";
+    };
+
+    user = lib.mkOption {
+      type = lib.types.str;
+      default = "rpi";
+      description = "push を実行するユーザー (deploy key の所有者)";
     };
 
     remoteUrl = lib.mkOption {
@@ -42,7 +56,7 @@ in
     age.secrets.github-deploy-key = {
       file = ../secrets/github-deploy-key.age;
       mode = "0400";
-      owner = "rpi";
+      owner = cfg.user;
     };
 
     # obsidian-vault-sync 完了後に github-push を起動
@@ -56,15 +70,14 @@ in
       wants = [ "network-online.target" ];
       serviceConfig = {
         Type = "oneshot";
-        User = "rpi";
+        User = cfg.user;
         ExecStart = pkgs.writeShellScript "obsidian-github-push" ''
           set -euo pipefail
 
           VAULT_DIR="${cfg.vaultDir}"
-          SSH_KEY="${config.age.secrets.github-deploy-key.path}"
+          SSH_KEY="${sshKeyPath}"
 
-          export GIT_SSH_COMMAND="${ssh} -i $SSH_KEY -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
-
+          ${gitSshEnv}
           if [ ! -d "$VAULT_DIR/.git" ]; then
             echo "git リポジトリを初期化: $VAULT_DIR"
             ${git} -C "$VAULT_DIR" init -b "${cfg.branch}"
@@ -101,9 +114,8 @@ in
       (pkgs.writeShellScriptBin "obsidian-github-init" ''
         set -euo pipefail
         VAULT_DIR="${cfg.vaultDir}"
-        SSH_KEY="${config.age.secrets.github-deploy-key.path}"
-        export GIT_SSH_COMMAND="${ssh} -i $SSH_KEY -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
-
+        SSH_KEY="${sshKeyPath}"
+        ${gitSshEnv}
         if [ ! -d "$VAULT_DIR" ]; then
           echo "vault ディレクトリが存在しません: $VAULT_DIR" >&2
           echo "先に obsidian-vault-sync を実行してください。" >&2

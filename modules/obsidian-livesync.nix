@@ -30,6 +30,12 @@ in
       default = "obsidiannotes";
       description = "CouchDB 上の Obsidian LiveSync データベース名";
     };
+
+    user = lib.mkOption {
+      type = lib.types.str;
+      default = "rpi";
+      description = "obsidian-vault-sync を実行し syncDir を所有するユーザー";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -44,7 +50,7 @@ in
     age.secrets.vault-env = {
       file = ../secrets/vault-env.age;
       mode = "0400";
-      owner = "rpi";
+      owner = cfg.user;
     };
 
     # NixOS native CouchDB
@@ -175,10 +181,10 @@ in
       requires = [ "mnt-2disk.mount" ];
       serviceConfig = {
         Type = "oneshot";
-        User = "rpi";
+        User = cfg.user;
         ExecStartPre = "+${pkgs.writeShellScript "obsidian-vault-sync-pre" ''
           mkdir -p ${cfg.syncDir}
-          chown rpi ${cfg.syncDir}
+          chown ${cfg.user} ${cfg.syncDir}
         ''}";
         ExecStart = pkgs.writeShellScript "obsidian-vault-sync" ''
           set -euo pipefail

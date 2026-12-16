@@ -20,7 +20,20 @@ NixOS Raspberry Pi 4B の設定ファイルと Obsidian Self-Hosted LiveSync サ
 - **Cloudflared**: NixOS サービスモジュール
 - **Tailscale**: VPN サービス
 - **Agenix**: SSH鍵ベースのシークレット暗号化
-- **deploy-rs**: クロスビルド & 自動デプロイ
+- **deploy-rs**: ホスト側ビルド (aarch64 ネイティブ、キャッシュに無いものは binfmt/QEMU) & 自動デプロイ
+
+## ビルド・検証・デプロイ
+
+```bash
+# 実機に触れずにシステム全体をビルド (aarch64; キャッシュに無いものは QEMU でビルド)
+nix build .#toplevel
+
+# deploy-rs のスキーマ/activate チェック (toplevel のビルドを含む)
+nix flake check
+
+# デプロイ (flake.lock で固定された deploy-rs を使用)
+nix run .#deploy -- .#nixpi
+```
 
 ## ローカル設定 (WiFi など)
 
@@ -71,7 +84,7 @@ cd /home/bido/projects/raspi-nix
 
 ウィザードが以下を自動的に実行します:
 1. ✅ 前提条件チェック
-2. ✅ 初回デプロイ (クロスビルド)
+2. ✅ 初回デプロイ (ホスト側ビルド)
 3. ✅ リポジトリを Raspberry Pi にコピー
 4. ✅ Raspberry Pi で初期設定 (SSH 経由で `init.sh` 実行)
 5. ✅ 設定ファイルの同期

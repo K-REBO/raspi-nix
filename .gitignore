@@ -17,3 +17,7 @@ wizards/mnt*/
 *.swp
 *~
 .DS_Store
+
+# Rust (cargo) ビルド成果物
+# flake のソース (= git 管理ファイル) に入ると評価・コピーが重くなるため除外
+target/
