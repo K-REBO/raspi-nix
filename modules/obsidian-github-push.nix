@@ -5,11 +5,7 @@ let
   git = "${pkgs.git}/bin/git";
   ssh = "${pkgs.openssh}/bin/ssh";
 
-  # push サービスと初回セットアップ用ヘルパーで共通のシェル断片
   sshKeyPath = config.age.secrets.github-deploy-key.path;
-  gitSshEnv = ''
-    export GIT_SSH_COMMAND="${ssh} -i $SSH_KEY -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
-  '';
 in
 {
   options.services.obsidian-github-push = {
@@ -21,6 +17,14 @@ in
       default = config.services.obsidian-livesync.syncDir;
       defaultText = lib.literalExpression "config.services.obsidian-livesync.syncDir";
       description = "obsidian-vault-sync の出力ディレクトリ";
+    };
+
+    gitDir = lib.mkOption {
+      type = lib.types.path;
+      # vaultDir の中に .git を置くと obsidian-vault sync --delete に中身を消されるため外に置く
+      default = "${toString cfg.vaultDir}.git";
+      defaultText = lib.literalExpression ''"''${vaultDir}.git"'';
+      description = "git データの保存先 (vaultDir の外であること)";
     };
 
     user = lib.mkOption {
@@ -71,32 +75,44 @@ in
       serviceConfig = {
         Type = "oneshot";
         User = cfg.user;
+        # gitDir の親は root 所有のことがあるので root で作成する
+        ExecStartPre = "+${pkgs.coreutils}/bin/install -d -m 0700 -o ${cfg.user} ${cfg.gitDir}";
         ExecStart = pkgs.writeShellScript "obsidian-github-push" ''
           set -euo pipefail
 
-          VAULT_DIR="${cfg.vaultDir}"
-          SSH_KEY="${sshKeyPath}"
+          export GIT_DIR="${cfg.gitDir}"
+          export GIT_WORK_TREE="${cfg.vaultDir}"
+          export GIT_SSH_COMMAND="${ssh} -i ${sshKeyPath} -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+          BRANCH="${cfg.branch}"
 
-          ${gitSshEnv}
-          if [ ! -d "$VAULT_DIR/.git" ]; then
-            echo "git リポジトリを初期化: $VAULT_DIR"
-            ${git} -C "$VAULT_DIR" init -b "${cfg.branch}"
-            ${git} -C "$VAULT_DIR" remote add origin "${cfg.remoteUrl}"
+          if [ ! -f "$GIT_DIR/HEAD" ]; then
+            echo "git リポジトリを初期化: $GIT_DIR"
+            ${git} init -b "$BRANCH"
+          fi
+          ${git} config remote.origin.url "${cfg.remoteUrl}"
+          ${git} config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+          ${git} config user.name "${cfg.gitUserName}"
+          ${git} config user.email "${cfg.gitUserEmail}"
+
+          # ローカルに履歴が無ければリモートの履歴を引き継ぐ (作業ツリーは変更しない)
+          if ! ${git} rev-parse -q --verify HEAD >/dev/null; then
+            ${git} fetch origin
+            if ${git} rev-parse -q --verify "refs/remotes/origin/$BRANCH" >/dev/null; then
+              ${git} reset -q --mixed "refs/remotes/origin/$BRANCH"
+            fi
           fi
 
-          ${git} -C "$VAULT_DIR" config user.name "${cfg.gitUserName}"
-          ${git} -C "$VAULT_DIR" config user.email "${cfg.gitUserEmail}"
-          ${git} -C "$VAULT_DIR" add -A
-
-          if ${git} -C "$VAULT_DIR" diff --cached --quiet; then
-            echo "変更なし、スキップ"
-            exit 0
+          cd "$GIT_WORK_TREE"
+          ${git} add -A
+          if ${git} diff --cached --quiet; then
+            echo "変更なし"
+          else
+            ${git} commit -q -m "vault backup: $(date "+%Y-%m-%d %H:%M:%S")"
           fi
 
-          TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
-          ${git} -C "$VAULT_DIR" commit -m "vault backup: $TIMESTAMP"
-          ${git} -C "$VAULT_DIR" push origin HEAD:"${cfg.branch}"
-          echo "プッシュ完了: $TIMESTAMP"
+          # 前回コミット後に push だけ失敗した分も送れるよう、常に push する
+          ${git} push origin HEAD:"$BRANCH"
+          echo "プッシュ完了"
         '';
         Restart    = "on-failure";
         RestartSec = "60s";
@@ -104,48 +120,11 @@ in
         StandardError = "journal";
       };
       unitConfig = {
+        # HDD 未マウント時に空の vault を push しない
+        RequiresMountsFor = [ cfg.vaultDir cfg.gitDir ];
         StartLimitBurst       = 3;
         StartLimitIntervalSec = "600s";
       };
     };
-
-    # 初回セットアップ用ヘルパー
-    environment.systemPackages = [
-      (pkgs.writeShellScriptBin "obsidian-github-init" ''
-        set -euo pipefail
-        VAULT_DIR="${cfg.vaultDir}"
-        SSH_KEY="${sshKeyPath}"
-        ${gitSshEnv}
-        if [ ! -d "$VAULT_DIR" ]; then
-          echo "vault ディレクトリが存在しません: $VAULT_DIR" >&2
-          echo "先に obsidian-vault-sync を実行してください。" >&2
-          exit 1
-        fi
-
-        if [ ! -d "$VAULT_DIR/.git" ]; then
-          ${git} -C "$VAULT_DIR" init -b "${cfg.branch}"
-          ${git} -C "$VAULT_DIR" remote add origin "${cfg.remoteUrl}"
-          echo "初期化完了"
-        else
-          echo "既に git リポジトリとして初期化済み"
-          ${git} -C "$VAULT_DIR" remote -v
-        fi
-
-        echo "SSH 接続テスト..."
-        ${ssh} -i "$SSH_KEY" -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 || true
-
-        ${git} -C "$VAULT_DIR" config user.name "${cfg.gitUserName}"
-        ${git} -C "$VAULT_DIR" config user.email "${cfg.gitUserEmail}"
-        ${git} -C "$VAULT_DIR" add -A
-
-        if ${git} -C "$VAULT_DIR" diff --cached --quiet; then
-          echo "変更なし (vault が空の可能性)"
-        else
-          ${git} -C "$VAULT_DIR" commit -m "vault backup: initial"
-          ${git} -C "$VAULT_DIR" push -u origin "${cfg.branch}"
-          echo "初回プッシュ完了"
-        fi
-      '')
-    ];
   };
 }
